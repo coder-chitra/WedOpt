@@ -1,0 +1,187 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Shaadi Seating Planner - Cognito (optional login), DynamoDB (saved plans), Lambda + HTTP API, Step Functions (check -> solve -> verify)
+
+Parameters:
+  AllowedOrigin:
+    Type: String
+    Default: '*'
+    Description: Your Amplify address, e.g. https://main.d1abc2def3.amplifyapp.com. Keep * for the first deploy, then tighten it.
+
+Globals:
+  Function:
+    Architectures: [x86_64]
+
+Resources:
+  # ---------- Saved plans ----------
+  PlansTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain          # plans survive 'sam delete'; remove the table by hand when you are sure
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - {AttributeName: userId, AttributeType: S}
+        - {AttributeName: planId, AttributeType: S}
+        - {AttributeName: shareToken, AttributeType: S}
+      KeySchema:
+        - {AttributeName: userId, KeyType: HASH}
+        - {AttributeName: planId, KeyType: RANGE}
+      GlobalSecondaryIndexes:
+        - IndexName: ShareIndex            # finds a plan from its public share link
+          KeySchema: [{AttributeName: shareToken, KeyType: HASH}]
+          Projection: {ProjectionType: ALL}
+      PointInTimeRecoverySpecification: {PointInTimeRecoveryEnabled: true}
+      SSESpecification: {SSEEnabled: true}
+
+  # ---------- Optional login ----------
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UsernameAttributes: [email]
+      AutoVerifiedAttributes: [email]
+      AccountRecoverySetting:
+        RecoveryMechanisms: [{Name: verified_email, Priority: 1}]
+      Policies:
+        PasswordPolicy: {MinimumLength: 8, RequireLowercase: true, RequireNumbers: true,
+                         RequireUppercase: false, RequireSymbols: false}
+      VerificationMessageTemplate:
+        DefaultEmailOption: CONFIRM_WITH_CODE
+        EmailSubject: Your Shaadi Seating verification code
+        EmailMessage: 'Your Shaadi Seating verification code is {####}'
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false             # browser apps cannot keep a secret
+      ExplicitAuthFlows: [ALLOW_USER_PASSWORD_AUTH, ALLOW_REFRESH_TOKEN_AUTH]
+      PreventUserExistenceErrors: ENABLED
+      IdTokenValidity: 60
+      AccessTokenValidity: 60
+      RefreshTokenValidity: 30
+      TokenValidityUnits: {IdToken: minutes, AccessToken: minutes, RefreshToken: days}
+
+  # ---------- HTTP API ----------
+  Api:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      CorsConfiguration:
+        AllowOrigins: [!Ref AllowedOrigin]
+        AllowMethods: [GET, POST, PUT, DELETE, OPTIONS]
+        AllowHeaders: [Content-Type, Authorization]
+        MaxAge: 600
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 20        # public /solve is rate limited
+        ThrottlingRateLimit: 10
+      Auth:
+        DefaultAuthorizer: CognitoJwt   # every route needs login unless it says Authorizer: NONE
+        Authorizers:
+          CognitoJwt:
+            IdentitySource: $request.header.Authorization
+            JwtConfiguration:
+              issuer: !Sub https://cognito-idp.${AWS::Region}.amazonaws.com/${UserPool}
+              audience: [!Ref UserPoolClient]
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: backend/
+      Runtime: python3.12
+      Handler: handlers.api
+      MemorySize: 512
+      Timeout: 29
+      Environment:
+        Variables:
+          PLANS_TABLE: !Ref PlansTable
+          STATE_MACHINE_ARN: !Ref SeatingWorkflow
+      Policies:
+        - DynamoDBCrudPolicy: {TableName: !Ref PlansTable}
+        - Statement:
+            - Effect: Allow
+              Action: states:StartSyncExecution
+              Resource: !Ref SeatingWorkflow
+      Events:
+        Solve:      {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /solve, Method: POST, Auth: {Authorizer: NONE}}}
+        Shared:     {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: '/shared/{token}', Method: GET, Auth: {Authorizer: NONE}}}
+        ListPlans:  {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /plans, Method: GET}}
+        NewPlan:    {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: /plans, Method: POST}}
+        GetPlan:    {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: '/plans/{id}', Method: GET}}
+        SavePlan:   {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: '/plans/{id}', Method: PUT}}
+        DeletePlan: {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: '/plans/{id}', Method: DELETE}}
+        ShareOn:    {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: '/plans/{id}/share', Method: POST}}
+        ShareOff:   {Type: HttpApi, Properties: {ApiId: !Ref Api, Path: '/plans/{id}/share', Method: DELETE}}
+
+  # ---------- Step Functions: check -> solve -> verify ----------
+  CheckFunction:
+    Type: AWS::Serverless::Function
+    Properties: {CodeUri: backend/, Runtime: python3.12, Handler: handlers.sfn_check, MemorySize: 256, Timeout: 10}
+
+  VerifyFunction:
+    Type: AWS::Serverless::Function
+    Properties: {CodeUri: backend/, Runtime: python3.12, Handler: handlers.sfn_verify, MemorySize: 256, Timeout: 10}
+
+  SolveFunction:                        # only this one needs the big OR-Tools image
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      ImageConfig: {Command: [handlers.sfn_solve]}
+      MemorySize: 2048
+      Timeout: 25
+    Metadata:
+      Dockerfile: Dockerfile
+      DockerContext: backend/
+      DockerTag: solver
+
+  SeatingWorkflow:
+    Type: AWS::Serverless::StateMachine
+    Properties:
+      Type: EXPRESS                     # synchronous: the API waits for the answer
+      Policies:
+        - LambdaInvokePolicy: {FunctionName: !Ref CheckFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref SolveFunction}
+        - LambdaInvokePolicy: {FunctionName: !Ref VerifyFunction}
+      DefinitionSubstitutions:
+        CheckArn: !GetAtt CheckFunction.Arn
+        SolveArn: !GetAtt SolveFunction.Arn
+        VerifyArn: !GetAtt VerifyFunction.Arn
+      Definition:
+        Comment: Check the request, find a seating plan, then verify it independently.
+        StartAt: Check
+        States:
+          Check:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters: {FunctionName: '${CheckArn}', 'Payload.$': '$'}
+            OutputPath: $.Payload
+            Retry: [{ErrorEquals: [Lambda.ServiceException, Lambda.TooManyRequestsException], MaxAttempts: 2}]
+            Next: CheckPassed
+          CheckPassed:
+            Type: Choice
+            Choices: [{Variable: $.error, IsPresent: true, Next: Done}]
+            Default: Solve
+          Solve:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters: {FunctionName: '${SolveArn}', 'Payload.$': '$'}
+            OutputPath: $.Payload
+            Retry: [{ErrorEquals: [Lambda.ServiceException, Lambda.TooManyRequestsException], MaxAttempts: 2}]
+            Next: SolvePassed
+          SolvePassed:
+            Type: Choice
+            Choices: [{Variable: $.error, IsPresent: true, Next: Done}]
+            Default: Verify
+          Verify:
+            Type: Task
+            Resource: arn:aws:states:::lambda:invoke
+            Parameters: {FunctionName: '${VerifyArn}', 'Payload.$': '$'}
+            OutputPath: $.Payload
+            Next: Done
+          Done:
+            Type: Succeed
+
+Outputs:
+  ApiUrl: {Value: !Sub 'https://${Api}.execute-api.${AWS::Region}.amazonaws.com'}
+  UserPoolId: {Value: !Ref UserPool}
+  UserPoolClientId: {Value: !Ref UserPoolClient}
+  Region: {Value: !Ref AWS::Region}
