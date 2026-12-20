@@ -87,8 +87,9 @@ Copy `.env.example` to `.env` (or export directly in your shell / systemd unit):
 
 1. **0–20 min:** Create `PlansTable` (+ `ShareIndex` GSI) in DynamoDB and `UserPool` + `UserPoolClient` in Cognito via the AWS Console.
 2. **20–40 min:** Install `backend/requirements.txt`, run `python backend/app.py` locally, and verify guest mode, solving, auth, and plan saving.
-3. **40–75 min:** Launch EC2, attach the IAM role, add 1 GB swap, install `backend/requirements.txt`, set `PLANS_TABLE`, `COGNITO_CLIENT_ID`, and `AWS_DEFAULT_REGION`, and start Gunicorn:
+3. **40–75 min:** Launch EC2, attach the IAM role, clone the repo, copy `.env.example` → `.env` (fill in `PLANS_TABLE`, `COGNITO_CLIENT_ID`, `AWS_DEFAULT_REGION`), and run:
    ```bash
-   gunicorn --chdir backend --workers 1 --threads 4 --timeout 30 -b 0.0.0.0:8000 app:app
+   ./deploy/deploy.sh
    ```
+   *(Adds 1 GB swap if missing, installs `backend/requirements.txt` into `.venv`, sets up `systemd` via `deploy/wedopt.service`, configures Nginx on port `80` via `deploy/nginx-wedopt.conf`, and checks `/health`.)*
 4. **75–90 min:** Smoke test `/health`, guest mode → solve → signup → email confirm → save plan → live share link, and prep your demo pitch.

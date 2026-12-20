@@ -260,8 +260,24 @@ class _CognitoAuth:
             return self._error(exc)
 
 
+def _load_dotenv(path: Path) -> None:
+    """Load KEY=VALUE pairs from .env without overriding existing environment variables."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, val)
+
+
 def create_app(*, store=None, auth=None, web_dir: Path = WEB_DIR) -> Flask:
     """Create and configure the Flask web server & API middleware."""
+    _load_dotenv(ROOT.parent / ".env")
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = plans_api.MAX_BODY_BYTES
 

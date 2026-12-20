@@ -72,13 +72,16 @@ Open `http://127.0.0.1:8000`. In local mode, plans and dev accounts are stored u
 
 ## Run on EC2 (DynamoDB + Cognito)
 
-See [APPROACH.md](APPROACH.md) for DynamoDB (`PlansTable` + `ShareIndex`), Cognito (`UserPool` + `UserPoolClient`), and EC2 IAM setup. Set environment variables from `.env.example` and start with Gunicorn:
+See [APPROACH.md](APPROACH.md) for DynamoDB (`PlansTable` + `ShareIndex`), Cognito (`UserPool` + `UserPoolClient`), and EC2 IAM setup. On Ubuntu EC2, copy `.env.example` to `.env`, fill in your AWS values, and run the automated deploy script (`systemd` + Nginx on port `80`):
 
 ```bash
-export PLANS_TABLE=PlansTable
-export COGNITO_CLIENT_ID=<your-client-id>
-export AWS_DEFAULT_REGION=<your-region>
+cp .env.example .env && nano .env
+./deploy/deploy.sh
+```
 
+Or run Gunicorn directly:
+
+```bash
 gunicorn --chdir backend --workers 1 --threads 4 --timeout 30 -b 0.0.0.0:8000 app:app
 ```
 
