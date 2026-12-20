@@ -1,6 +1,6 @@
 """The seating algorithm: validate -> solve -> verify.
 
-Used by the local server and by the AWS Lambda / Step Functions workflow.
+Used by the Flask backend (backend/app.py) via pipeline().
 """
 from __future__ import annotations
 
@@ -163,7 +163,7 @@ def summarise(tables, groups, plan):
 
 # ------------------------------------------------------------- pipeline ----
 def pipeline(data, seconds=12):
-    """check -> solve -> verify, in one process (local server, or Lambda without Step Functions)."""
+    """check -> solve -> verify, in one process."""
     tables, groups, apart, previous, error = clean_input(data)
     if error:
         return {"error": error}

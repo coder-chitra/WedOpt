@@ -1,4 +1,4 @@
-"""Plan storage + routing. Pure Python so the local server and AWS Lambda share it.
+"""Plan storage + routing. Pure Python used by the Flask backend (backend/app.py).
 
 route(method, path, user, body, store) -> (status, json_body)
   user  = Cognito `sub` (or local dev user id); None means anonymous.
