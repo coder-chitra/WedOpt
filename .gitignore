@@ -1,7 +1,28 @@
+# Local app data & secrets
 .local-data/
-.aws-sam/
+.env
+.env.*
+!.env.example
+
+# Python / Flask / virtualenvs
 __pycache__/
-*.pyc
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+env/
+instance/
 .pytest_cache/
-samconfig.toml
+.coverage
+htmlcov/
+*.log
+
+# Build artifacts
 dist/
+
+# OS / editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
