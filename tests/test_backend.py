@@ -69,19 +69,3 @@ def test_bad_plan_rejected():
     s = plans_api.MemoryStore()
     st, o = plans_api.route("POST", "/plans", "u1", {"name": "x", "tables": [{"seats": 0}], "groups": []}, s)
     assert st == 400
-
-
-def test_lambda_reply_handles_dynamodb_decimals():
-    from decimal import Decimal
-    import json, handlers
-    r = handlers._reply(200, {"version": Decimal("3"), "tables": [{"seats": Decimal("10")}]})
-    assert json.loads(r["body"]) == {"version": 3, "tables": [{"seats": 10}]}
-
-def test_lambda_api_routes_solve_and_auth():
-    os.environ.setdefault("PLANS_TABLE", "test-table")
-    import json, handlers
-    ev = {"requestContext": {"http": {"method": "POST"}}, "rawPath": "/solve",
-          "body": json.dumps({"tables": hall(3, 4), "groups": [{"name": "A", "size": 2, "wheelchairs": 0, "elders": False}], "apart": []})}
-    assert json.loads(handlers.api(ev, None)["body"])["plan"] == {"A": json.loads(handlers.api(ev, None)["body"])["plan"]["A"]}
-    ev2 = {"requestContext": {"http": {"method": "GET"}}, "rawPath": "/plans", "body": None}
-    assert handlers.api(ev2, None)["statusCode"] == 401   # no token -> never touches DynamoDB

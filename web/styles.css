@@ -31,7 +31,7 @@ p { margin: 0; }
 a { color: var(--brand); text-decoration-thickness: 1px; text-underline-offset: 2px; }
 button, input, select, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 4px; }
-.i { flex: none; vertical-align: -3px; }
+.i { flex: none; display: inline-flex; align-items: center; justify-content: center; line-height: 1; vertical-align: middle; user-select: none; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 .muted { color: var(--ink-2); }
 .small { font-size: 13px; }

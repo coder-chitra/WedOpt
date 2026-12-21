@@ -1,10 +1,9 @@
 'use strict';
-/* Accounts (Cognito in AWS mode, dev stand-in in local mode), the API client, and plan storage.
-   Plans live in this browser until the person logs in; after that they can live in their account. */
+/* Accounts (proxied through Flask middleware), the API client, and plan storage.
+   Plans live in this browser until the person logs in; after that they live in their account. */
 
-const CFG = window.APP_CONFIG || { mode: 'local', apiUrl: '' };
+const CFG = window.APP_CONFIG || { apiUrl: '' };
 const BASE = (CFG.apiUrl || '').replace(/\/$/, '');
-const AWS_MODE = CFG.mode === 'aws';
 
 const Auth = (() => {
   const KEY = 'shaadi.session';
@@ -16,74 +15,45 @@ const Auth = (() => {
     try { v ? localStorage.setItem(KEY, JSON.stringify(v)) : localStorage.removeItem(KEY); } catch { /* private mode */ }
     listeners.forEach(f => f(s));
   };
-  const jwt = t => JSON.parse(decodeURIComponent(escape(atob(t.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')))));
 
-  const MESSAGES = {
-    UsernameExistsException: 'An account with this email already exists. Log in instead.',
-    NotAuthorizedException: 'Email or password is not correct.',
-    UserNotFoundException: 'Email or password is not correct.',
-    CodeMismatchException: 'That code is not correct. Check the email and try again.',
-    ExpiredCodeException: 'That code has expired. Request a new one.',
-    InvalidPasswordException: 'Use at least 8 characters, including a number and a lowercase letter.',
-    InvalidParameterException: 'Check the email and password and try again.',
-    LimitExceededException: 'Too many attempts. Wait a few minutes and try again.',
-    TooManyRequestsException: 'Too many attempts. Wait a few minutes and try again.',
-  };
-  async function idp(target, body) {
+  async function post(path, body) {
     let r;
-    try {
-      r = await fetch(`https://cognito-idp.${CFG.region}.amazonaws.com/`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/x-amz-json-1.1', 'X-Amz-Target': 'AWSCognitoIdentityProviderService.' + target },
-        body: JSON.stringify({ ClientId: CFG.clientId, ...body }),
-      });
-    } catch { throw Object.assign(new Error('Cannot reach the sign-in service. Check your connection.'), { code: 'network' }); }
+    try { r = await fetch(BASE + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }); }
+    catch { throw new Error('Cannot reach the server. Is Flask (backend/app.py) running?'); }
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) {
-      const code = (j.__type || '').split('#').pop();
-      throw Object.assign(new Error(MESSAGES[code] || j.message || 'Something went wrong. Try again.'), { code });
-    }
+    if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong.'), { code: j.code || r.status });
     return j;
   }
-  async function local(path, body) {
-    let r;
-    try { r = await fetch(BASE + path, { method: 'POST', body: JSON.stringify(body) }); }
-    catch { throw new Error('Cannot reach the server. Is local_server.py running?'); }
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(j.error || 'Something went wrong.'), { code: r.status });
-    return j;
-  }
-  function fromTokens(r, prev) {
-    const idToken = r.IdToken, p = jwt(idToken);
-    set({ email: p.email, idToken, refreshToken: r.RefreshToken || prev?.refreshToken, exp: p.exp * 1000 });
+  function saveSession(j, prev) {
+    set({
+      email: j.email || prev?.email,
+      idToken: j.token,
+      refreshToken: j.refreshToken || prev?.refreshToken,
+      exp: j.exp || (Date.now() + 3.15e10),
+    });
   }
 
   return {
     get user() { return s; },
     onChange(f) { listeners.push(f); },
     async signUp(email, password) {
-      if (!AWS_MODE) { const j = await local('/auth/signup', { email, password }); set({ email: j.email, idToken: j.token, exp: Date.now() + 3.15e10 }); return { needsConfirm: false }; }
-      await idp('SignUp', { Username: email, Password: password, UserAttributes: [{ Name: 'email', Value: email }] });
-      return { needsConfirm: true };
+      const j = await post('/auth/signup', { email, password });
+      if (j.needsConfirm) return { needsConfirm: true };
+      saveSession(j);
+      return { needsConfirm: false };
     },
-    async confirm(email, code) { await idp('ConfirmSignUp', { Username: email, ConfirmationCode: code.trim() }); },
-    async resend(email) { await idp('ResendConfirmationCode', { Username: email }); },
-    async login(email, password) {
-      if (!AWS_MODE) { const j = await local('/auth/login', { email, password }); set({ email: j.email, idToken: j.token, exp: Date.now() + 3.15e10 }); return; }
-      const r = await idp('InitiateAuth', { AuthFlow: 'USER_PASSWORD_AUTH', AuthParameters: { USERNAME: email, PASSWORD: password } });
-      fromTokens(r.AuthenticationResult);
-    },
-    async forgot(email) { await idp('ForgotPassword', { Username: email }); },
-    async resetPassword(email, code, password) { await idp('ConfirmForgotPassword', { Username: email, ConfirmationCode: code.trim(), Password: password }); },
+    async confirm(email, code) { await post('/auth/confirm', { email, code: code.trim() }); },
+    async resend(email) { await post('/auth/resend', { email }); },
+    async login(email, password) { saveSession(await post('/auth/login', { email, password })); },
+    async forgot(email) { await post('/auth/forgot', { email }); },
+    async resetPassword(email, code, password) { await post('/auth/reset', { email, code: code.trim(), password }); },
     logout() { set(null); },
     reset() { listeners.length = 0; },
     async token() {
       if (!s) return null;
-      if (AWS_MODE && s.exp - Date.now() < 60000) {              // refresh a minute early
-        try {
-          const r = await idp('InitiateAuth', { AuthFlow: 'REFRESH_TOKEN_AUTH', AuthParameters: { REFRESH_TOKEN: s.refreshToken } });
-          fromTokens(r.AuthenticationResult, s);
-        } catch { set(null); return null; }
+      if (s.refreshToken && s.exp - Date.now() < 60000) {         // refresh a minute early
+        try { saveSession(await post('/auth/refresh', { refreshToken: s.refreshToken }), s); }
+        catch { set(null); return null; }
       }
       return s.idToken;
     },
